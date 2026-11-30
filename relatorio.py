@@ -186,7 +186,36 @@ def gerar_excel(historico: list[list[str]], enviados_por_data: dict[str, list[st
     return buf.getvalue()
 
 
+def _pg(log=print):
+    """Conexão com o Postgres do Render (aberturas/descadastros desde 30/11/2026). None se indisponível."""
+    url = os.getenv("DATABASE_URL", "")
+    if not url:
+        log("aviso: DATABASE_URL ausente — aberturas/descadastros do Postgres não lidos"); return None
+    try:
+        import psycopg
+        return psycopg.connect(url, sslmode="require", connect_timeout=20)
+    except Exception as ex:
+        log(f"aviso: não consegui conectar no Postgres: {ex}"); return None
+
+
 def ler_aberturas(blob_token: str, log=print) -> dict:
+    """{(data, email): (primeira_abertura_local, n)} — Postgres (pixel atual) + Vercel Blob (pixel antigo, até nov/2026)."""
+    out = _aberturas_blob(blob_token, log)
+    fuso = dt.timezone(dt.timedelta(hours=-4))
+    con = _pg(log)
+    if con:
+        try:
+            with con:
+                for data, email_, em in con.execute("select data::text, lower(email), em from oferta_aberturas"):
+                    t = em.astimezone(fuso).replace(tzinfo=None)
+                    k = (data, email_)
+                    out[k] = (min(out[k][0], t), out[k][1] + 1) if k in out else (t, 1)
+        except Exception as ex:
+            log(f"aviso: não consegui ler aberturas do Postgres: {ex}")
+    return out
+
+
+def _aberturas_blob(blob_token: str, log=print) -> dict:
     """{(data, email): (primeira_abertura_local, n)} — lê os caminhos gravados pelo pixel no Vercel Blob."""
     import base64, urllib.request, urllib.parse
     if not blob_token:
@@ -222,7 +251,20 @@ def ler_aberturas(blob_token: str, log=print) -> dict:
 
 
 def descadastros_web(blob_token: str, log=print) -> set:
-    """E-mails que clicaram em "sair da lista" (página de um clique na Vercel)."""
+    """E-mails que clicaram em "sair da lista" — Postgres (atual) + Vercel Blob (antigo)."""
+    out = _descadastros_blob(blob_token, log)
+    con = _pg(log)
+    if con:
+        try:
+            with con:
+                out |= {r[0] for r in con.execute("select distinct lower(email) from oferta_descadastros")}
+        except Exception as ex:
+            log(f"aviso: não consegui ler descadastros do Postgres: {ex}")
+    return out
+
+
+def _descadastros_blob(blob_token: str, log=print) -> set:
+    """E-mails que clicaram em "sair da lista" (página de um clique na Vercel, gravados no Blob)."""
     import base64, urllib.request, urllib.parse
     out, cursor = set(), None
     if not blob_token:
