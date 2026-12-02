@@ -340,37 +340,46 @@ def main():
                 novos_envios = []
             salvar_log()
 
+        ESPERAS = [60, 120, 300, 600, 900, 1200]  # ~53 min tentando o MESMO cliente antes de desistir
         for idx, dest in enumerate(fila):
             t0 = time.time()
-            try:
-                if smtp is None:
-                    smtp = smtplib.SMTP_SSL(E.SMTP_HOST, 465, context=ssl.create_default_context(), timeout=60)
-                    smtp.login(E.SMTP_USER, E.SMTP_PASS)
-                msg, _ = E.montar(dest, p_arte, c, semana, prefixo="[TESTE] " if teste else "", data_disparo=hj)
-                smtp.send_message(msg)
-                enviados += 1; seguidas = 0
-                novos_envios.append(f"{hj}\t{dest}")
-                if enviados == 1:
+            for tentativa in range(len(ESPERAS) + 1):
+                try:
+                    if smtp is None:
+                        smtp = smtplib.SMTP_SSL(E.SMTP_HOST, 465, context=ssl.create_default_context(), timeout=60)
+                        smtp.login(E.SMTP_USER, E.SMTP_PASS)
+                    msg, _ = E.montar(dest, p_arte, c, semana, prefixo="[TESTE] " if teste else "", data_disparo=hj)
+                    smtp.send_message(msg)
+                    enviados += 1
+                    novos_envios.append(f"{hj}\t{dest}")
+                    if enviados == 1:
+                        try:
+                            with imaplib.IMAP4_SSL(E.SMTP_HOST, 993) as im:
+                                im.login(E.SMTP_USER, E.SMTP_PASS); im.append('"Sent Items"', "(\\Seen)", None, msg.as_bytes())
+                        except Exception:
+                            pass
+                    break
+                except smtplib.SMTPAuthenticationError as ex:
+                    parada = f"login recusado pelo servidor ({ex})"; break
+                except smtplib.SMTPRecipientsRefused as ex:
+                    falhas.append((dest, str(ex)[:160]))
+                    recusados[dest] = "recusado na hora pelo servidor: " + re.sub(r"\s+", " ", str(list(ex.recipients.values())[0][1:]))[:150]
+                    break
+                except Exception as ex:  # conexão caiu / servidor instável: espera e tenta o mesmo cliente de novo
                     try:
-                        with imaplib.IMAP4_SSL(E.SMTP_HOST, 993) as im:
-                            im.login(E.SMTP_USER, E.SMTP_PASS); im.append('"Sent Items"', "(\\Seen)", None, msg.as_bytes())
+                        smtp and smtp.close()
                     except Exception:
                         pass
-            except smtplib.SMTPAuthenticationError as ex:
-                parada = f"login recusado pelo servidor ({ex})"; break
-            except smtplib.SMTPRecipientsRefused as ex:
-                falhas.append((dest, str(ex)[:160])); seguidas = 0
-                recusados[dest] = "recusado na hora pelo servidor: " + re.sub(r"\s+", " ", str(list(ex.recipients.values())[0][1:]))[:150]
-            except Exception as ex:
-                falhas.append((dest, str(ex)[:160])); seguidas += 1
-                try:
-                    smtp and smtp.close()
-                except Exception:
-                    pass
-                smtp = None
-                if seguidas >= MAX_FALHAS_SEGUIDAS:
-                    parada = f"{seguidas} falhas seguidas (último erro: {str(ex)[:200]}) — possível limite/bloqueio do servidor"; break
-                time.sleep(60)
+                    smtp = None
+                    if tentativa >= len(ESPERAS):
+                        parada = (f"servidor de e-mail sem responder por ~1 hora (último erro: {str(ex)[:200]}) — "
+                                  "possível limite/bloqueio do servidor")
+                        break
+                    log(f"servidor instável ({str(ex)[:80]}) — nova tentativa em {ESPERAS[tentativa] // 60} min")
+                    persistir()
+                    time.sleep(ESPERAS[tentativa])
+            if parada:
+                break
             if (idx + 1) % SALVAR_A_CADA == 0:
                 log(f"progresso: {enviados} enviados, {len(falhas)} falhas, {len(fila) - idx - 1} restantes")
                 persistir()

@@ -83,11 +83,15 @@ def coletar_devolucoes(host, user, pwd, enviados_por_data: dict[str, set], ja_de
             mover = []
             for uid in (d[0] or b"").split():
                 _, h = im.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+                if not h or not isinstance(h[0], tuple):
+                    continue  # mensagem apagada/sem cabeçalho no servidor
                 hh = email.message_from_bytes(h[0][1])
                 frm, assunto = _dec(hh.get("From", "")).lower(), _dec(hh.get("Subject", "")).lower()
                 if not (any(k in frm for k in REMETENTES_BOUNCE) or any(k in assunto for k in ASSUNTOS_BOUNCE)):
                     continue
                 _, m = im.uid("FETCH", uid, "(BODY.PEEK[])")
+                if not m or not isinstance(m[0], tuple):
+                    continue
                 raw = m[0][1]
                 msg = email.message_from_bytes(raw)
                 try:
