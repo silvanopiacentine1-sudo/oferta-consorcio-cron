@@ -191,6 +191,8 @@ def montar(dest, arte: Path, c: dict, n: int, prefixo="", data_disparo=""):
     sair_mailto = f"mailto:{SMTP_USER}?subject=SAIR&body={urllib.parse.quote('Não quero mais receber ofertas de consórcio.')}"
     px_url = pixel_url(data_disparo, dest)
     sair_web = px_url.replace("/o/", "/sair/").removesuffix(".gif") if px_url else ""
+    if px_url:  # botão do WhatsApp passa pelo registro de cliques (cliente quente) e redireciona
+        link = px_url.replace("/o/", "/w/").removesuffix(".gif")
     sair = sair_web or sair_mailto
     assunto = prefixo + c["ASSUNTO"]
     preheader = c["SUBTITULO"] or c["TITULO"] or c["ASSUNTO"]

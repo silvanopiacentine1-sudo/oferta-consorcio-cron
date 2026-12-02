@@ -294,3 +294,81 @@ def _descadastros_blob(blob_token: str, log=print) -> set:
     except Exception as ex:
         log(f"aviso: não consegui ler descadastros da página: {ex}")
     return out
+
+
+# ---------------- painel administrativo (Postgres) ----------------
+_SCHEMA_PAINEL = [
+    """create table if not exists oferta_disparos (
+      data date primary key, semana int, arte text, assunto text, status text,
+      enviados int default 0, entregues int default 0, devolvidos int default 0,
+      atualizado_em timestamptz default now())""",
+    """create table if not exists oferta_envios (
+      data date not null, email text not null, nome text, situacao text, motivo text,
+      ab_primeira timestamptz, ab_n int default 0, primary key (data, email))""",
+    """create table if not exists oferta_lista (
+      email text primary key, nome text, saiu boolean default false, devolvido boolean default false)""",
+]
+
+
+def registrar_disparo(data_iso: str, semana, arte: str, assunto: str, status: str, log=print):
+    """Grava/atualiza o disparo com o assunto usado (chamado no início e no fim de cada envio)."""
+    conn = _pg(log)
+    if not conn:
+        return
+    try:
+        with conn, conn.cursor() as cur:
+            for s in _SCHEMA_PAINEL:
+                cur.execute(s)
+            cur.execute("""insert into oferta_disparos (data, semana, arte, assunto, status, atualizado_em)
+                values (%s, %s, %s, %s, %s, now())
+                on conflict (data) do update set semana = excluded.semana, arte = excluded.arte,
+                  assunto = coalesce(excluded.assunto, oferta_disparos.assunto), status = excluded.status, atualizado_em = now()""",
+                        (data_iso, int(semana) if str(semana).isdigit() else None, arte, assunto, status))
+    except Exception as ex:
+        log(f"aviso: painel — não registrei o disparo: {ex}")
+    finally:
+        conn.close()
+
+
+def sincronizar_painel(historico, enviados: dict, devolvidos: dict, aberturas: dict, nomes: dict, sair: set, log=print):
+    """Copia para o Postgres o que o painel mostra: disparos, situação de cada envio e a lista atual."""
+    conn = _pg(log)
+    if not conn:
+        return
+    fuso = dt.timezone(dt.timedelta(hours=-4))
+    dev_emails = {e for (_, e) in devolvidos}
+    try:
+        with conn, conn.cursor() as cur:
+            for s in _SCHEMA_PAINEL:
+                cur.execute(s)
+            for h in historico:
+                d, sem, arte, _md5, status = (h + [""] * 6)[:5]
+                env = enviados.get(d, [])
+                dev = sum(1 for e in env if (d, e) in devolvidos)
+                cur.execute("""insert into oferta_disparos (data, semana, arte, status, enviados, entregues, devolvidos, atualizado_em)
+                    values (%s, %s, %s, %s, %s, %s, %s, now())
+                    on conflict (data) do update set semana = excluded.semana, arte = coalesce(nullif(excluded.arte, ''), oferta_disparos.arte),
+                      status = excluded.status, enviados = excluded.enviados, entregues = excluded.entregues,
+                      devolvidos = excluded.devolvidos, atualizado_em = now()""",
+                            (d, int(sem) if str(sem).isdigit() else None, arte, status, len(env), len(env) - dev, dev))
+            linhas = []
+            for d, env in enviados.items():
+                for e in env:
+                    mot = devolvidos.get((d, e))
+                    sit = ("recusado" if str(mot).startswith("recusado") else "devolvido") if mot is not None else "entregue"
+                    ab = aberturas.get((d, e))
+                    linhas.append((d, e, nomes.get(e, ""), sit, mot or None,
+                                   ab[0].replace(tzinfo=fuso) if ab else None, ab[1] if ab else 0))
+            cur.executemany("""insert into oferta_envios (data, email, nome, situacao, motivo, ab_primeira, ab_n)
+                values (%s, %s, %s, %s, %s, %s, %s)
+                on conflict (data, email) do update set nome = excluded.nome, situacao = excluded.situacao,
+                  motivo = excluded.motivo, ab_primeira = excluded.ab_primeira,
+                  ab_n = greatest(excluded.ab_n, oferta_envios.ab_n)""", linhas)
+            cur.execute("delete from oferta_lista")
+            cur.executemany("insert into oferta_lista (email, nome, saiu, devolvido) values (%s, %s, %s, %s) on conflict do nothing",
+                            [(e, n, e in sair, e in dev_emails) for e, n in nomes.items()])
+        log(f"Painel sincronizado: {len(historico)} disparos, {len(linhas)} envios, {len(nomes)} contatos")
+    except Exception as ex:
+        log(f"aviso: falha ao sincronizar o painel: {ex}")
+    finally:
+        conn.close()

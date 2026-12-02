@@ -206,6 +206,7 @@ def atualizar_relatorio(dr, ctrl, itens_raiz):
             dr.gravar(f_desc, desc_txt.rstrip("\n") + "\n" + "\n".join(sorted(novos_sair)) + "\n")
             sair |= novos_sair
             log(f"{len(novos_sair)} novos descadastros registrados")
+        R.sincronizar_painel(historico, enviados, devolvidos, aberturas, nomes, sair, log)
         xlsx = R.gerar_excel(historico, enviados, devolvidos, aberturas, nomes, sair)
         dr.gravar_bin(ctrl[nome_rel]["id"], xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         log(f"Relatório atualizado: {len(enviados)} disparo(s), {len(devolvidos)} devolvidos, {len(aberturas)} aberturas")
@@ -300,6 +301,8 @@ def main():
             (tmp / "assinatura.png").write_bytes(dr.baixar(ctrl["assinatura.png"]["id"]))
             E.ASSINATURA = tmp / "assinatura.png"
         log(f"Arte: {arte['name']} | assunto: {c['ASSUNTO']}")
+        if not teste:
+            R.registrar_disparo(hj, semana, arte["name"], c["ASSUNTO"], "em andamento", log)
 
         # 3) lista
         if teste:
